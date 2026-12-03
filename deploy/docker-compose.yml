@@ -1,0 +1,143 @@
+# 本地联调编排（API / Worker / 一次性迁移 / PostgreSQL pgvector / Redis）
+# 安全提示：下方默认密钥仅限本地开发联调，生产环境严禁使用占位密钥与 OIDC_DEV_BYPASS=true，
+# 必须通过 Secret 管理器或 `docker compose --env-file /path/to/prod.env` 注入强随机密钥。
+
+x-app-env: &app-env
+  APP_ENV: ${APP_ENV:-dev}
+  APP_DEBUG: ${APP_DEBUG:-true}
+  APP_HOST: "0.0.0.0"
+  APP_PORT: "8088"
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  ENABLE_METRICS: ${ENABLE_METRICS:-true}
+  DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://agent:agent_dev_pwd@postgres:5432/agent_platform}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+  # 生产必须通过 Secret 注入 32 字节 URL-safe Base64 随机主密钥与独立强签名密钥
+  MASTER_ENCRYPTION_KEY: ${MASTER_ENCRYPTION_KEY:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}
+  FULFILLMENT_BRIDGE_SECRET: ${FULFILLMENT_BRIDGE_SECRET:-dev-fulfillment-bridge-secret-change-me}
+  DOUYIN_WEBHOOK_SECRET: ${DOUYIN_WEBHOOK_SECRET:-dev-douyin-webhook-secret}
+  OIDC_ISSUER: ${OIDC_ISSUER:-http://localhost:4444}
+  OIDC_JWKS_URL: ${OIDC_JWKS_URL:-http://localhost:4444/.well-known/jwks.json}
+  OIDC_AUDIENCE: ${OIDC_AUDIENCE:-agent-platform}
+  OIDC_DEV_BYPASS: ${OIDC_DEV_BYPASS:-true}
+  HOSTED_LLM_BASE_URL: ${HOSTED_LLM_BASE_URL:-https://api.deepseek.com/v1}
+  HOSTED_LLM_API_KEY: ${HOSTED_LLM_API_KEY:-}
+  HOSTED_LLM_DEFAULT_MODEL: ${HOSTED_LLM_DEFAULT_MODEL:-deepseek-chat}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: agent
+      POSTGRES_PASSWORD: agent_dev_pwd
+      POSTGRES_DB: agent_platform
+    ports:
+      - "5433:5432"
+    volumes:
+      - agent_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent -d agent_platform"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  migrate:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    environment:
+      <<: *app-env
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command:
+      [
+        "uvicorn",
+        "apps.api.main:create_app",
+        "--factory",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8088",
+        "--proxy-headers",
+      ]
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+    ports:
+      - "8088:8088"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8088/healthz/ready', timeout=3); code = r.status; r.close(); sys.exit(0 if code == 200 else 1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: ["arq", "apps.worker.main.WorkerSettings"]
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+    healthcheck:
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - |
+          import asyncio, os, sys
+          import redis.asyncio as aioredis
+          async def main() -> bool:
+              client = aioredis.from_url(os.environ["REDIS_URL"], socket_connect_timeout=3, socket_timeout=3)
+              try:
+                  return bool(await client.ping())
+              finally:
+                  await client.aclose()
+          sys.exit(0 if asyncio.run(main()) else 1)
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  agent_pg_data:

@@ -1,0 +1,34 @@
+# 版本控制与 IDE / 过程文档目录
+.git
+.gitignore
+.github
+.vscode
+.idea
+.scratch
+
+# 本地虚拟环境、缓存与覆盖率产物
+.venv
+__pycache__
+**/__pycache__
+*.pyc
+**/*.pyc
+*.pyo
+*.pyd
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+.coverage.*
+coverage*
+htmlcov
+dist
+build
+*.egg-info
+
+# 本地敏感环境变量文件（严禁打入镜像层）
+.env
+.env.*
+
+# 测试与本地质量脚本
+tests/
+scripts/

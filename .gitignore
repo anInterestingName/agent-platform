@@ -1,0 +1,53 @@
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# Test, lint, typecheck & coverage artifacts
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# IDE & OS files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Agent tool configurations & local scratchpads
+.agents/
+.dsh/
+.scratch/
+
+# Logs & local runtime data
+logs/
+*.log
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Sensitive credentials & local env overrides
+.env
+*.env
+.env.*
+!.env.example
+!*.env.example
+*.local.yaml
+*.local.yml
+*.pem
+*.key
+*.crt

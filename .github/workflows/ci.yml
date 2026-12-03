@@ -1,0 +1,100 @@
+name: CI Quality Gates
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint-type-unit:
+    name: Lint, Typecheck & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install dependencies
+        run: uv sync --frozen --group dev --no-install-project
+
+      - name: Check formatting (ruff format)
+        run: uv run ruff format --check .
+
+      - name: Run linter (ruff check)
+        run: uv run ruff check .
+
+      - name: Run static type check (pyright)
+        run: uv run pyright
+
+      - name: Run unit tests with coverage
+        run: uv run pytest -v --cov=core --cov=apps --cov=channels --cov=agents --cov-report=term-missing
+
+  postgres-integration:
+    name: PostgreSQL 16 (pgvector) & Redis Integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: agent
+          POSTGRES_PASSWORD: agent_ci_pwd
+          POSTGRES_DB: agent_platform_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U agent -d agent_platform_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=15
+    env:
+      APP_ENV: test
+      DATABASE_URL: postgresql+asyncpg://agent:agent_ci_pwd@127.0.0.1:5432/agent_platform_ci
+      TEST_POSTGRES_URL: postgresql+asyncpg://agent:agent_ci_pwd@127.0.0.1:5432/agent_platform_ci
+      REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install dependencies
+        run: uv sync --frozen --group dev --no-install-project
+
+      - name: Run Alembic upgrade head
+        run: uv run alembic upgrade head
+
+      - name: Verify zero schema drift (alembic check)
+        run: uv run alembic check
+
+      - name: Run PostgreSQL integration tests
+        run: uv run pytest -m pg_integration -v
